@@ -189,3 +189,35 @@ async def test_sensitive_headers_are_not_replayed(storage: PostgresStorage) -> N
     assert "set-cookie" in first.headers
     assert second.headers["idempotency-replayed"] == "true"
     assert "set-cookie" not in second.headers
+
+
+async def test_expired_lock_is_taken_over_after_crash(storage: PostgresStorage) -> None:
+    app = FastAPI()
+    calls: list[int] = []
+
+    @app.post("/payments")
+    async def pay(payload: dict[str, int]) -> dict[str, int]:
+        calls.append(1)
+        if len(calls) == 1:
+            await asyncio.sleep(10)  # первый "процесс" зависает
+        return {"charged": payload["amount"], "n": len(calls)}
+
+    app.add_middleware(IdempotencyMiddleware, storage=storage, lock_seconds=1)
+
+    async with client_for(app) as c:
+        hung = asyncio.create_task(c.post("/payments", json={"amount": 100}, headers=H))
+        await asyncio.sleep(0.3)
+
+        # замок ещё действует: повтор получает 409
+        busy = await c.post("/payments", json={"amount": 100}, headers=H)
+        assert busy.status_code == 409
+        assert "retry-after" in busy.headers
+
+        # замок истёк: следующий запрос перехватывает ключ
+        await asyncio.sleep(1.2)
+        taken = await c.post("/payments", json={"amount": 100}, headers=H)
+        hung.cancel()
+
+    assert taken.status_code == 200
+    assert taken.json()["n"] == 2
+    assert len(calls) == 2
