@@ -75,7 +75,11 @@ app.add_middleware(
 
 @app.post("/payments", status_code=201)
 async def create_payment(payment: PaymentIn) -> dict[str, int | str]:
-    charge = {"id": len(charges) + 1, "user_id": payment.user_id, "amount": payment.amount}
+    charge: dict[str, int | str] = {
+        "id": len(charges) + 1,
+        "user_id": payment.user_id,
+        "amount": payment.amount,
+    }
     charges.append(charge)
     return charge
 
