@@ -2,10 +2,10 @@ import httpx
 from fastapi import FastAPI
 
 from idempotency_asgi import IdempotencyMiddleware
-from idempotency_asgi.postgres import PostgresStorage
+from idempotency_asgi.storage import Storage
 
 
-async def test_passthrough_without_key(storage: PostgresStorage) -> None:
+async def test_passthrough_without_key(storage: Storage) -> None:
     app = FastAPI()
 
     @app.post("/ping")

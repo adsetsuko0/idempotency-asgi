@@ -23,8 +23,18 @@ jobs:
           --health-interval 2s
           --health-timeout 3s
           --health-retries 15
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
     env:
       DATABASE_URL: postgresql://idem:idem@localhost:5432/idem
+      REDIS_URL: redis://localhost:6379/0
     strategy:
       fail-fast: false
       matrix:

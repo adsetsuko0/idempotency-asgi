@@ -6,12 +6,12 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from idempotency_asgi import IdempotencyMiddleware
-from idempotency_asgi.postgres import PostgresStorage
+from idempotency_asgi.storage import Storage
 
 H = {"Idempotency-Key": "key-1"}
 
 
-def make_app(storage: PostgresStorage, calls: list[int], delay: float = 0) -> FastAPI:
+def make_app(storage: Storage, calls: list[int], delay: float = 0) -> FastAPI:
     app = FastAPI()
 
     @app.post("/payments")
@@ -29,7 +29,7 @@ def client_for(app: FastAPI) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
 
 
-async def test_replay_does_not_call_handler_twice(storage: PostgresStorage) -> None:
+async def test_replay_does_not_call_handler_twice(storage: Storage) -> None:
     calls: list[int] = []
     async with client_for(make_app(storage, calls)) as c:
         first = await c.post("/payments", json={"amount": 100}, headers=H)
@@ -42,7 +42,7 @@ async def test_replay_does_not_call_handler_twice(storage: PostgresStorage) -> N
     assert "idempotency-replayed" not in first.headers
 
 
-async def test_different_body_returns_422(storage: PostgresStorage) -> None:
+async def test_different_body_returns_422(storage: Storage) -> None:
     calls: list[int] = []
     async with client_for(make_app(storage, calls)) as c:
         await c.post("/payments", json={"amount": 100}, headers=H)
@@ -52,7 +52,7 @@ async def test_different_body_returns_422(storage: PostgresStorage) -> None:
     assert len(calls) == 1
 
 
-async def test_concurrent_request_gets_409(storage: PostgresStorage) -> None:
+async def test_concurrent_request_gets_409(storage: Storage) -> None:
     calls: list[int] = []
     async with client_for(make_app(storage, calls, delay=0.5)) as c:
         first, second = await asyncio.gather(
@@ -65,7 +65,7 @@ async def test_concurrent_request_gets_409(storage: PostgresStorage) -> None:
     assert len(calls) == 1
 
 
-async def test_fifty_parallel_requests_run_handler_once(storage: PostgresStorage) -> None:
+async def test_fifty_parallel_requests_run_handler_once(storage: Storage) -> None:
     calls: list[int] = []
     async with client_for(make_app(storage, calls, delay=0.3)) as c:
         responses = await asyncio.gather(
@@ -77,7 +77,7 @@ async def test_fifty_parallel_requests_run_handler_once(storage: PostgresStorage
     assert all(r.status_code in (200, 409) for r in responses)
 
 
-async def test_5xx_releases_key_so_client_can_retry(storage: PostgresStorage) -> None:
+async def test_5xx_releases_key_so_client_can_retry(storage: Storage) -> None:
     app = FastAPI()
     attempts: list[int] = []
 
@@ -99,7 +99,7 @@ async def test_5xx_releases_key_so_client_can_retry(storage: PostgresStorage) ->
     assert len(attempts) == 2
 
 
-async def test_require_key_returns_400(storage: PostgresStorage) -> None:
+async def test_require_key_returns_400(storage: Storage) -> None:
     app = FastAPI()
 
     @app.post("/x")
@@ -112,7 +112,7 @@ async def test_require_key_returns_400(storage: PostgresStorage) -> None:
     assert response.status_code == 400
 
 
-async def test_streaming_response_is_not_stored(storage: PostgresStorage) -> None:
+async def test_streaming_response_is_not_stored(storage: Storage) -> None:
     app = FastAPI()
     calls: list[int] = []
 
@@ -136,7 +136,7 @@ async def test_streaming_response_is_not_stored(storage: PostgresStorage) -> Non
     assert "idempotency-replayed" not in second.headers
 
 
-async def test_oversized_response_is_not_stored(storage: PostgresStorage) -> None:
+async def test_oversized_response_is_not_stored(storage: Storage) -> None:
     app = FastAPI()
     calls: list[int] = []
 
@@ -155,7 +155,7 @@ async def test_oversized_response_is_not_stored(storage: PostgresStorage) -> Non
     assert "idempotency-replayed" not in second.headers
 
 
-async def test_oversized_request_returns_413(storage: PostgresStorage) -> None:
+async def test_oversized_request_returns_413(storage: Storage) -> None:
     calls: list[int] = []
     app = FastAPI()
 
@@ -172,7 +172,7 @@ async def test_oversized_request_returns_413(storage: PostgresStorage) -> None:
     assert calls == []
 
 
-async def test_sensitive_headers_are_not_replayed(storage: PostgresStorage) -> None:
+async def test_sensitive_headers_are_not_replayed(storage: Storage) -> None:
     app = FastAPI()
 
     @app.post("/login")
@@ -191,7 +191,7 @@ async def test_sensitive_headers_are_not_replayed(storage: PostgresStorage) -> N
     assert "set-cookie" not in second.headers
 
 
-async def test_expired_lock_is_taken_over_after_crash(storage: PostgresStorage) -> None:
+async def test_expired_lock_is_taken_over_after_crash(storage: Storage) -> None:
     app = FastAPI()
     calls: list[int] = []
 
