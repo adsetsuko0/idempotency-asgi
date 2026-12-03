@@ -61,6 +61,9 @@ WHERE scope = $1 AND key = $2
 RELEASE = """
 DELETE FROM idempotency_keys WHERE scope = $1 AND key = $2 AND state = 'in_progress'
 """
+PURGE_EXPIRED = """
+DELETE FROM idempotency_keys WHERE expires_at < now()
+"""
 
 
 class PostgresStorage:
@@ -124,3 +127,10 @@ class PostgresStorage:
     async def release(self, scope: str, key: str) -> None:
         async with self._pool.acquire() as conn:
             await conn.execute(RELEASE, scope, key)
+
+    async def purge_expired(self) -> int:
+        """Delete all expired keys. Returns the number of deleted rows."""
+        async with self._pool.acquire() as conn:
+            status: str = await conn.execute(PURGE_EXPIRED)
+        # asyncpg возвращает строку вида "DELETE 3"
+        return int(status.split()[-1])

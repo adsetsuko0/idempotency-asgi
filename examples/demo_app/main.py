@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request
 from pydantic import BaseModel
 
 from idempotency_asgi import IdempotencyMiddleware
+from idempotency_asgi.cleanup import cleanup_task
 from idempotency_asgi.postgres import PostgresStorage
 
 DSN = os.environ.get("DATABASE_URL", "postgresql://idem:idem@localhost:5432/idem")
@@ -27,7 +28,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     storage = PostgresStorage(pool)
     await storage.create_schema()
     app.state.storage = storage
-    yield
+    async with cleanup_task(storage, interval_seconds=300):
+        yield
     await pool.close()
 
 
