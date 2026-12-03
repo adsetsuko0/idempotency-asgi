@@ -9,6 +9,22 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: idem
+          POSTGRES_PASSWORD: idem
+          POSTGRES_DB: idem
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U idem -d idem"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgresql://idem:idem@localhost:5432/idem
     strategy:
       fail-fast: false
       matrix:
