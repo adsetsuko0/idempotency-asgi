@@ -30,7 +30,9 @@ from idempotency_asgi import IdempotencyMiddleware
 from idempotency_asgi.redis_storage import RedisStorage
 
 app = FastAPI()
-app.add_middleware(IdempotencyMiddleware, storage=RedisStorage(aioredis.from_url("redis://localhost:6379/0")))
+app.add_middleware(
+    IdempotencyMiddleware, storage=RedisStorage(aioredis.from_url("redis://localhost:6379/0"))
+)
 ```
 
 Try it:
