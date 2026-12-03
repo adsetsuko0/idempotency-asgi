@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass, field
 from urllib.parse import parse_qsl
 
 from idempotency_asgi._types import ASGIApp, Message, Receive, Scope, Send
@@ -19,6 +21,17 @@ def _default_scope_getter(scope: Scope) -> str:
     return "global"
 
 
+@dataclass
+class _Capture:
+    """Что мы запомнили из ответа приложения."""
+
+    start: Message | None = None
+    held: Message | None = None  # последнее сообщение, отправим после сохранения
+    chunks: list[bytes] = field(default_factory=list)
+    size: int = 0
+    storable: bool = True
+
+
 class IdempotencyMiddleware:
     """Pure ASGI middleware that makes POST/PATCH requests idempotent."""
 
@@ -31,6 +44,7 @@ class IdempotencyMiddleware:
         lock_seconds: int = 30,
         ttl_seconds: int = 24 * 3600,
         max_body_bytes: int = 1_000_000,
+        max_response_bytes: int = 1_000_000,
         require_key: bool = False,
     ) -> None:
         self.app = app
@@ -39,6 +53,7 @@ class IdempotencyMiddleware:
         self.lock_seconds = lock_seconds
         self.ttl_seconds = ttl_seconds
         self.max_body_bytes = max_body_bytes
+        self.max_response_bytes = max_response_bytes
         self.require_key = require_key
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -97,12 +112,26 @@ class IdempotencyMiddleware:
             if not replayed:
                 replayed = True
                 return {"type": "http.request", "body": body, "more_body": False}
-            return await receive()  # дальше ждём disconnect от сервера
+            return await receive()
 
-        messages: list[Message] = []
+        cap = _Capture()
 
         async def capture_send(message: Message) -> None:
-            messages.append(message)
+            if message["type"] == "http.response.start":
+                cap.start = message
+            elif message["type"] == "http.response.body":
+                chunk = message.get("body", b"")
+                more = message.get("more_body", False)
+                cap.size += len(chunk)
+                if more or cap.size > self.max_response_bytes:
+                    cap.storable = False  # стрим или слишком большой ответ
+                    cap.chunks.clear()
+                elif cap.storable:
+                    cap.chunks.append(chunk)
+                if not more:
+                    cap.held = message  # отправим после сохранения
+                    return
+            await send(message)
 
         try:
             await self.app(scope, replay_receive, capture_send)
@@ -110,29 +139,26 @@ class IdempotencyMiddleware:
             await self.storage.release(owner, key)
             raise
 
-        start = next((m for m in messages if m["type"] == "http.response.start"), None)
-        if start is None:
-            await self.storage.release(owner, key)
-            return
-
-        response_body = b"".join(
-            m.get("body", b"") for m in messages if m["type"] == "http.response.body"
-        )
-        status = int(start["status"])
-
-        if status >= 500:
-            # Политика 5xx: ошибку не запоминаем, ключ освобождаем, клиент может повторить.
-            await self.storage.release(owner, key)
-        else:
+        start = cap.start
+        if start is not None and cap.storable and int(start["status"]) < 500:
             headers = [
                 (k.decode("latin-1"), v.decode("latin-1"))
                 for k, v in start.get("headers", [])
                 if k.decode("latin-1").lower() not in SENSITIVE_HEADERS
             ]
-            await self.storage.complete(owner, key, StoredResponse(status, headers, response_body))
+            stored = StoredResponse(int(start["status"]), headers, b"".join(cap.chunks))
+            try:
+                await self.storage.complete(owner, key, stored)
+            except Exception:
+                # Действие уже выполнено: клиент должен получить ответ в любом случае.
+                with suppress(Exception):
+                    await self.storage.release(owner, key)
+        else:
+            # 5xx, стрим, слишком большой ответ или ответа нет: не сохраняем.
+            await self.storage.release(owner, key)
 
-        for message in messages:
-            await send(message)
+        if cap.held is not None:
+            await send(cap.held)
 
 
 def _get_header(scope: Scope, name: bytes) -> str | None:

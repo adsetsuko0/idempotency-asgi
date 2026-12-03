@@ -1,7 +1,9 @@
 import asyncio
+from collections.abc import AsyncIterator
 
 import httpx
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from idempotency_asgi import IdempotencyMiddleware
 from idempotency_asgi.postgres import PostgresStorage
@@ -108,3 +110,82 @@ async def test_require_key_returns_400(storage: PostgresStorage) -> None:
     async with client_for(app) as c:
         response = await c.post("/x")
     assert response.status_code == 400
+
+
+async def test_streaming_response_is_not_stored(storage: PostgresStorage) -> None:
+    app = FastAPI()
+    calls: list[int] = []
+
+    @app.post("/stream")
+    async def stream() -> StreamingResponse:
+        calls.append(1)
+
+        async def gen() -> AsyncIterator[bytes]:
+            yield b"a"
+            yield b"b"
+
+        return StreamingResponse(gen())
+
+    app.add_middleware(IdempotencyMiddleware, storage=storage)
+    async with client_for(app) as c:
+        first = await c.post("/stream", headers=H)
+        second = await c.post("/stream", headers=H)
+
+    assert first.content == second.content == b"ab"
+    assert len(calls) == 2  # стрим не повторяется из хранилища
+    assert "idempotency-replayed" not in second.headers
+
+
+async def test_oversized_response_is_not_stored(storage: PostgresStorage) -> None:
+    app = FastAPI()
+    calls: list[int] = []
+
+    @app.post("/big")
+    async def big() -> dict[str, str]:
+        calls.append(1)
+        return {"data": "x" * 100}
+
+    app.add_middleware(IdempotencyMiddleware, storage=storage, max_response_bytes=50)
+    async with client_for(app) as c:
+        first = await c.post("/big", headers=H)
+        second = await c.post("/big", headers=H)
+
+    assert first.status_code == second.status_code == 200
+    assert len(calls) == 2
+    assert "idempotency-replayed" not in second.headers
+
+
+async def test_oversized_request_returns_413(storage: PostgresStorage) -> None:
+    calls: list[int] = []
+    app = FastAPI()
+
+    @app.post("/payments")
+    async def pay(payload: dict[str, int]) -> dict[str, int]:
+        calls.append(1)
+        return payload
+
+    app.add_middleware(IdempotencyMiddleware, storage=storage, max_body_bytes=10)
+    async with client_for(app) as c:
+        response = await c.post("/payments", json={"amount": 100000000000}, headers=H)
+
+    assert response.status_code == 413
+    assert calls == []
+
+
+async def test_sensitive_headers_are_not_replayed(storage: PostgresStorage) -> None:
+    app = FastAPI()
+
+    @app.post("/login")
+    async def login() -> JSONResponse:
+        response = JSONResponse({"ok": True})
+        response.set_cookie("session", "secret")
+        return response
+
+    app.add_middleware(IdempotencyMiddleware, storage=storage)
+    async with client_for(app) as c:
+        first = await c.post("/login", headers=H)
+        second = await c.post("/login", headers=H)
+
+    assert "set-cookie" in first.headers
+    assert second.headers["idempotency-replayed"] == "true"
+    assert "set-cookie" not in second.headers
